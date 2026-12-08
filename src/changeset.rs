@@ -1,0 +1,232 @@
+//! Reads and writes changes/<slug>.change files and computes per-node
+//! history from them.
+
+use crate::fsys::{self, Fsys};
+use crate::hclfile::{self, Writer};
+use crate::model::{is_empty, nil_vec, null_vec};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+fn none_or_empty(v: &Option<Vec<String>>) -> bool {
+    v.as_ref().is_none_or(|v| v.is_empty())
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// One reviewed change (CS-1..CS-3). Only intent is hand-written.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Changeset {
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub kind: String, // "baseline" for pull --db
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pr: i64,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub created: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub feature: String,
+    pub intent: String,
+    #[serde(serialize_with = "nil_vec", deserialize_with = "null_vec")]
+    pub nodes: Vec<NodeChange>,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub rebased: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub cost: String,
+    #[serde(default, skip_serializing_if = "none_or_empty")]
+    pub hazards: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "none_or_empty")]
+    pub gates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub checks: String,
+    #[serde(default, skip_serializing_if = "none_or_empty")]
+    pub requires: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub plan: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub diagram: String,
+
+    #[serde(default)]
+    pub file: String, // path relative to the project
+}
+
+/// One node moving from base to new ("-" = absent).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeChange {
+    #[serde(rename = "node")]
+    pub id: String,
+    pub base: String,
+    pub new: String,
+    pub change: String,
+}
+
+impl Changeset {
+    /// The entry for id.
+    pub fn node(&self, id: &str) -> Option<&NodeChange> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+/// Reads one .change file.
+pub fn parse(name: &str, src: &str) -> Result<Changeset, String> {
+    let f = hclfile::parse(name, src, false)?;
+    let blocks = f.blocks("changeset");
+    f.done()?;
+    if blocks.len() != 1 {
+        return Err(format!("{name}: want exactly one changeset block"));
+    }
+    let b = blocks[0];
+    let mut c = Changeset {
+        slug: b.label(), kind: b.str("kind")?, author: b.str("author")?, pr: b.int("pr")?, created: b.str("created")?,
+        feature: b.str("feature")?, intent: b.required_str("intent")?, rebased: b.str("rebased")?, cost: b.str("cost")?,
+        hazards: b.list("hazards")?, gates: b.list("gates")?, checks: b.str("checks")?, requires: b.list("requires")?,
+        notes: b.str("notes")?, plan: b.str("plan")?, diagram: b.str("diagram")?, file: name.to_string(), nodes: vec![],
+    };
+    for n in b.blocks("node") {
+        c.nodes.push(NodeChange { id: n.label(), base: n.required_str("base")?, new: n.required_str("new")?, change: n.str("change")? });
+        n.done()?;
+    }
+    b.done()?;
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let want = base.strip_suffix(".change").unwrap_or(base);
+    if c.slug != want {
+        return Err(format!("{name}: changeset is named {:?} but the file is {want:?}; they must match", c.slug));
+    }
+    Ok(c)
+}
+
+/// Every changeset in dir, sorted by slug. A missing directory means none.
+pub fn load(fs: &dyn Fsys, dir: &str) -> Result<Vec<Changeset>, String> {
+    let Some(entries) = fs.list(dir).map_err(|e| e.to_string())? else { return Ok(vec![]) };
+    let mut out = Vec::new();
+    for (name, is_dir) in entries {
+        if is_dir || !name.ends_with(".change") {
+            continue;
+        }
+        let p = fsys::join(dir, &name);
+        let src = fsys::read_string(fs, &p).map_err(|e| e.to_string())?;
+        out.push(parse(&p, &src)?);
+    }
+    out.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok(out)
+}
+
+static NON_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap());
+
+/// Turns an intent into a file name: lower case, dashes, at most 6 words.
+pub fn slug(intent: &str) -> String {
+    let lower = NON_SLUG.replace_all(&intent.to_lowercase(), " ").into_owned();
+    let words: Vec<&str> = lower.split_whitespace().take(6).collect();
+    if words.is_empty() {
+        return "change".into();
+    }
+    words.join("-")
+}
+
+/// Renders a changeset file (deterministic).
+pub fn format(c: &Changeset, command: &str) -> String {
+    let mut w = Writer::default();
+    w.line(&format!("# Generated by: {command}"));
+    w.line("# Hand-edited:  intent only. Everything else is regenerated by `rizome change --update`.");
+    w.line("# CI rejects this file if it no longer matches schema/.");
+    w.line(&format!("# Where it is applied is not stored here: run `rizome status {} --db <target>`.", c.slug));
+    w.line("");
+    w.open(&format!("changeset {}", hclfile::quote(&c.slug)));
+    let q = |s: &str| if s.is_empty() { String::new() } else { hclfile::quote(s) };
+    let pr = if c.pr != 0 { c.pr.to_string() } else { String::new() };
+    w.attrs(&[("kind", q(&c.kind)), ("author", q(&c.author)), ("pr", pr), ("created", q(&c.created)),
+        ("feature", q(&c.feature)), ("intent", hclfile::quote(&c.intent))]);
+    w.line("");
+    w.line("# base = migration hash this change starts from · new = after it (\"-\" = absent)");
+    for n in &c.nodes {
+        w.open(&format!("node {}", hclfile::quote(&n.id)));
+        w.attrs(&[("base", hclfile::quote(&n.base)), ("new", hclfile::quote(&n.new)), ("change", q(&n.change))]);
+        w.close();
+    }
+    w.line("");
+    let list = |xs: &Option<Vec<String>>| xs.as_ref().map(|x| hclfile::list(x)).unwrap_or_default();
+    w.attrs(&[("rebased", q(&c.rebased)), ("cost", q(&c.cost)), ("hazards", list(&c.hazards)), ("gates", list(&c.gates)),
+        ("checks", q(&c.checks)), ("requires", list(&c.requires)), ("notes", q(&c.notes))]);
+    if !c.plan.is_empty() {
+        w.line("");
+        w.line(&format!("plan = {}", hclfile::heredoc("SQL", &c.plan)));
+    }
+    if !c.diagram.is_empty() {
+        w.line("");
+        w.line(&format!("diagram = {}", hclfile::heredoc("MERMAID", &c.diagram)));
+    }
+    w.close();
+    w.finish()
+}
+
+/// One changeset's effect on one node.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub changeset: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub feature: String,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub created: String,
+    pub base: String,
+    pub new: String,
+    pub change: String,
+}
+
+/// Orders the changesets touching id by their hash chain (base -> new), not
+/// by dates: the chain is the history.
+pub fn history(all: &[Changeset], id: &str) -> Vec<Entry> {
+    let es: Vec<Entry> = all.iter().filter_map(|c| c.node(id).map(|n| Entry {
+        changeset: c.slug.clone(), feature: c.feature.clone(), created: c.created.clone(),
+        base: n.base.clone(), new: n.new.clone(), change: n.change.clone(),
+    })).collect();
+    let mut used = vec![false; es.len()];
+    let mut out = Vec::new();
+    let mut cur = "-".to_string();
+    while let Some(i) = (0..es.len()).find(|&i| !used[i] && es[i].base == cur) {
+        used[i] = true;
+        cur = es[i].new.clone();
+        out.push(es[i].clone());
+    }
+    let mut rest: Vec<Entry> = es.iter().enumerate().filter(|(i, _)| !used[*i]).map(|(_, e)| e.clone()).collect();
+    rest.sort_by(|a, b| (a.created.clone() + &a.changeset).cmp(&(b.created.clone() + &b.changeset)));
+    out.extend(rest);
+    out
+}
+
+/// The changeset that moved id to hash.
+pub fn producer<'a>(all: &'a [Changeset], id: &str, hash: &str) -> Option<&'a Changeset> {
+    all.iter().find(|c| c.node(id).is_some_and(|n| n.new == hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsys::DirFs;
+
+    #[test]
+    fn sample_changesets_round_trip() {
+        let fs = DirFs::new(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/acme-db"));
+        let all = load(&fs, "changes").unwrap();
+        assert_eq!(all.len(), 7);
+        for c in &all {
+            let src = fsys::read_string(&fs, &c.file).unwrap();
+            let cmd = src.lines().next().unwrap().strip_prefix("# Generated by: ").unwrap();
+            assert_eq!(format(c, cmd), src, "{}", c.file);
+        }
+        let h = history(&all, "column:public.account.email");
+        assert_eq!(h.first().unwrap().changeset, "add-account-email");
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Add account E-mail, now!"), "add-account-e-mail-now");
+        assert_eq!(slug("a b c d e f g h"), "a-b-c-d-e-f");
+        assert_eq!(slug("!!!"), "change");
+    }
+}

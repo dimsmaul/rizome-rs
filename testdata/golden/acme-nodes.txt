@@ -1,0 +1,36 @@
+column:public.account.created_at                        schema/tables/account.sql:5 parent=table:public.account
+column:public.account.email                             schema/tables/account.sql:11 parent=table:public.account feature=onboarding
+column:public.account.id                                schema/tables/account.sql:3 parent=table:public.account
+column:public.account.org                               schema/tables/account.sql:8 parent=table:public.account feature=multi-tenant
+column:public.account.phone                             schema/tables/account.sql:14 parent=table:public.account feature=profile
+column:public.account.username                          schema/tables/account.sql:4 parent=table:public.account
+column:public.audit_log.account_id                      schema/tables/audit_log.sql:4 parent=table:public.audit_log
+column:public.audit_log.changed_at                      schema/tables/audit_log.sql:7 parent=table:public.audit_log
+column:public.audit_log.id                              schema/tables/audit_log.sql:3 parent=table:public.audit_log
+column:public.audit_log.new_email                       schema/tables/audit_log.sql:6 parent=table:public.audit_log
+column:public.audit_log.old_email                       schema/tables/audit_log.sql:5 parent=table:public.audit_log
+column:public.document_embedding.account_id             schema/tables/document_embedding.sql:4 parent=table:public.document_embedding
+column:public.document_embedding.content                schema/tables/document_embedding.sql:5 parent=table:public.document_embedding
+column:public.document_embedding.embedding              schema/tables/document_embedding.sql:6 parent=table:public.document_embedding
+column:public.document_embedding.id                     schema/tables/document_embedding.sql:3 parent=table:public.document_embedding
+column:public.invoice.account_id                        schema/tables/invoice.sql:4 parent=table:public.invoice
+column:public.invoice.id                                schema/tables/invoice.sql:3 parent=table:public.invoice
+column:public.invoice.issued_at                         schema/tables/invoice.sql:7 parent=table:public.invoice
+column:public.invoice.org                               schema/tables/invoice.sql:5 parent=table:public.invoice
+column:public.invoice.total_cents                       schema/tables/invoice.sql:6 parent=table:public.invoice
+extension:public.citext                                 schema/extensions/citext.sql:2 feature=onboarding
+extension:public.vector                                 schema/extensions/vector.sql:4 feature=ai requires=[SELECT 1 FROM pg_available_extensions WHERE name = 'vector' | pgvector is not installed on this server. Install the package, then retry.]
+fk:public.document_embedding.document_embedding_account_fk schema/tables/document_embedding.sql:7 parent=table:public.document_embedding
+fk:public.invoice.invoice_account_fk                    schema/tables/invoice.sql:8 parent=table:public.invoice
+function:public.log_email_change()                      schema/functions/log_email_change.sql:6 feature=audit uses=table:public.audit_log,column:public.account.email
+function:public.normalize_email(citext)                 schema/functions/normalize_email.sql:5 feature=onboarding
+index:public.account_org_email                          schema/tables/account.sql:19 parent=table:public.account feature=onboarding online
+index:public.document_embedding_hnsw                    schema/tables/document_embedding.sql:12 parent=table:public.document_embedding feature=ai online
+index:public.invoice_by_account                         schema/tables/invoice.sql:12 parent=table:public.invoice feature=billing
+table:public.account                                    schema/tables/account.sql:2 feature=core
+table:public.audit_log                                  schema/tables/audit_log.sql:2 feature=audit
+table:public.document_embedding                         schema/tables/document_embedding.sql:2 feature=ai
+table:public.invoice                                    schema/tables/invoice.sql:2 feature=billing
+trigger:public.account.audit_email_change               schema/triggers/account_audit_email.sql:6 parent=table:public.account feature=audit
+view:public.account_view                                schema/views/account_view.sql:4
+view:public.invoice_summary                             schema/views/invoice_summary.sql:2 feature=billing

@@ -1,0 +1,23 @@
+# Lives in the DATA APP (separate repo), not in acme-db.
+# Shown here for the hash contract: the job runs only if every pinned
+# column is at exactly that migration hash on the target database.
+
+job "backfill-org" {
+  version = 1
+  reads   = [
+    "column:public.account.id@a1f",
+    "column:public.invoice.account_id@6a1",
+    "column:public.invoice.org@6a2",
+  ]
+  writes  = ["column:public.account.org@7d2"]
+  batch   = 5000
+
+  sql = <<SQL
+UPDATE account a
+SET    org = i.org
+FROM  (SELECT DISTINCT ON (account_id) account_id, org
+       FROM invoice ORDER BY account_id, issued_at DESC) i
+WHERE  i.account_id = a.id
+AND    a.org IS NULL
+SQL
+}

@@ -1,0 +1,18 @@
+-- step 1 of 2 · one transaction
+BEGIN;
+DROP VIEW account_view;
+DROP INDEX account_org_email;
+CREATE EXTENSION "citext" WITH SCHEMA "public";
+ALTER TABLE "public"."account" ALTER COLUMN "email" SET DATA TYPE citext COLLATE "pg_catalog"."default" using "email"::citext;
+ANALYZE "public"."account" ("email");
+CREATE VIEW "public"."account_view" AS
+ SELECT account.id,
+    account.org,
+    account.email
+   FROM account;
+COMMIT;
+-- step 2 of 2 · outside transaction (@rizome:online)
+CREATE INDEX CONCURRENTLY account_org_email ON public.account USING btree (org, email);
+-- cost: 1 transaction + 1 online step(s) · 2 dependent(s) recreated
+-- hazards: ACQUIRES_ACCESS_EXCLUSIVE_LOCK, IMPACTS_DATABASE_PERFORMANCE, INDEX_GAP
+-- recreated: index:public.account_org_email, view:public.account_view
