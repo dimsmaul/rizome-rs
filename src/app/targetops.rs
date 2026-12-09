@@ -76,16 +76,22 @@ impl Project {
     /// A target's version, drift, pending nodes and, optionally, whether a
     /// changeset is applied there.
     pub async fn status(&self, db: &str, slug: &str) -> Result<StatusResult, Errors> {
+        self.status_with_profile(db, slug, "").await
+    }
+
+    /// Like `status`, but a non-empty `profile` overrides the target config's.
+    pub async fn status_with_profile(&self, db: &str, slug: &str, profile: &str) -> Result<StatusResult, Errors> {
         let (_, tcfg) = self.target_url(db)?;
         let t = self.open_target(db).await?;
-        let r = self.status_on(&t, db, slug, tcfg).await;
+        let r = self.status_on(&t, db, slug, tcfg, profile).await;
         t.close().await;
         r
     }
 
-    async fn status_on(&self, t: &Target, db: &str, slug: &str, tcfg: Option<crate::config::Target>) -> Result<StatusResult, Errors> {
+    async fn status_on(&self, t: &Target, db: &str, slug: &str, tcfg: Option<crate::config::Target>, profile: &str) -> Result<StatusResult, Errors> {
         let (stored, ts) = t.read().await.map_err(target_down)?;
-        let o = DesiredOptions { profile: tcfg.map(|t| t.profile).unwrap_or_default(), ..Default::default() };
+        let profile = if profile.is_empty() { tcfg.map(|t| t.profile).unwrap_or_default() } else { profile.to_string() };
+        let o = DesiredOptions { profile, ..Default::default() };
         let d = self.resolve_desired(&o).await?;
         let declared = |id: &str| stored.contains_key(id) || d.loaded.schema.nodes.contains_key(id);
         let live = postgres::read_catalog(&t.db, Some(&declared)).await.map_err(target_down)?;
